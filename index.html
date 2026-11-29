@@ -156,6 +156,7 @@ main .wrap{padding-block:14px;display:grid;gap:14px}
 .wrow.done .wl{color:var(--muted);text-decoration:line-through}
 .ormup{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:0 14px 12px;padding:8px 10px;border-radius:var(--r2);background:var(--up-soft);font-size:13px}
 .ormup b{color:var(--up)}
+.bk{width:100%;min-height:120px;font:12px ui-monospace,Menlo,monospace;border:1px solid var(--line);border-radius:var(--r2);background:var(--bg);color:var(--fg);padding:8px}
 .gen{background:var(--surface);border:var(--bw) solid var(--card-border);border-radius:var(--r)}
 .gen summary{padding:12px 14px;font-weight:700;cursor:pointer;list-style:none}
 .gen summary::-webkit-details-marker{display:none}
@@ -976,12 +977,18 @@ function renderSettings(){
     <div class="row"><label>Saved on this phone<span class="hint">Your workouts live only in this app. Back up now and then: deleting the app or clearing Safari's website data erases them.</span></label></div>
     <div class="row"><label>Back up<span class="hint">${LS.get('lastBackup',0)?`Last backup ${new Date(LS.get('lastBackup',0)).toLocaleDateString(undefined,{month:'short',day:'numeric'})}`:'No backup yet'}</span></label><button class="btn sm" data-act="backup-export">Export</button></div>
     <div class="row"><label>Restore<span class="hint">Load a backup file. Replaces what's on this phone.</span></label><button class="btn sm ghost" data-act="backup-import">Import</button></div>
+    <div class="row"><label for="pasteBox">Paste a backup<span class="hint">From “Copy my data” in the Claude version, or a backup file's text</span></label><button class="btn sm ghost" data-act="backup-paste">Paste</button></div>
+    <textarea id="pasteBox" class="bk" placeholder="Long-press here and tap Paste, or use the Paste button" aria-label="Backup text"></textarea>
+    <button class="btn sm" data-act="backup-read">Import pasted data</button>
     ${pendingImport?`<div class="ormup"><span>Backup from ${esc(new Date(pendingImport.exported||Date.now()).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'}))}: ${Object.keys(pendingImport.sessions||{}).length} workouts. This replaces the ${Object.keys(S.sessions).length} on this phone.</span><button class="btn sm" data-act="backup-apply">Replace</button><button class="btn sm ghost" data-act="backup-cancel">Cancel</button></div>`:''}
     <input type="file" id="importFile" accept="application/json,.json" hidden>
   </div>
   <div class="sect"><p>How targets work: lifts the program sets as a % of your 1RM (Powerbuilding squat, bench, deadlift and overhead press) use that % of the 1RMs you enter in the Program tab, rounded to 5 lb or 2.5 kg like the spreadsheets. Everything else uses double progression: each set is compared with the same set last time. Hit the top of the rep range and the weight goes up by your set percentage, rounded to the next weight that exists on that equipment. Land inside the range and you keep the weight and add a rep. Fall short and you hold, or back off if you missed by 3+ reps. Deload weeks drop about 10%. Swapped exercises track their own weights.</p></div>`;
 }
 
+// Everything the phone app needs, in the same format as its backup files.
+let showBackupText=false;
+const claudeBackup=()=>({app:'lift-log',version:1,exported:new Date().toISOString(),sessions:S.sessions,prefs:S.prefs,ui:{prog:ui.prog,pos:ui.pos}});
 /* ---------- events ---------- */
 let audio=null;function unlock(){if(!audio){try{audio=new (window.AudioContext||window.webkitAudioContext)()}catch(e){}}if(audio&&audio.state==='suspended')audio.resume().catch(()=>{})}
 function beep(){if(!S.prefs.sound||!audio)return;try{[0,.25,.5].forEach(o=>{const t=audio.currentTime+o,os=audio.createOscillator(),g=audio.createGain();os.frequency.value=880;g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(.4,t+.02);g.gain.exponentialRampToValueAtTime(.0001,t+.18);os.connect(g).connect(audio.destination);os.start(t);os.stop(t+.2)})}catch(e){}}
@@ -1059,8 +1066,13 @@ $('#view').addEventListener('click',e=>{
   if(act){const a=act.dataset.act;
     if(a==='other-save'){saveOther(+act.dataset.slot);return}
     if(a==='other-cancel'){otherOpen=null;render();return}
+    if(a==='copy-backup'){const txt=JSON.stringify(claudeBackup());
+      const fail=()=>{showBackupText=true;render();const t=$('#backupText');if(t){t.focus();t.select()}};
+      try{navigator.clipboard.writeText(txt).then(()=>toast('Copied. Now paste it in the phone app.'),fail)}catch(e){fail()}return}
     if(a==='backup-export'){exportBackup();return}
     if(a==='backup-import'){$('#importFile').click();return}
+    if(a==='backup-paste'){(async()=>{try{const t=await navigator.clipboard.readText();$('#pasteBox').value=t;readPasted()}catch(e){toast('Long-press the box and tap Paste instead');$('#pasteBox').focus()}})();return}
+    if(a==='backup-read'){readPasted();return}
     if(a==='backup-cancel'){pendingImport=null;render();return}
     if(a==='backup-apply'){const d=pendingImport;pendingImport=null;S.sessions=d.sessions||{};S.prefs=mergePrefs(d.prefs||{});LS.set('sessions',S.sessions);LS.set('prefs',S.prefs);
       if(d.ui&&d.ui.pos){ui.prog=d.ui.prog||ui.prog;ui.pos=d.ui.pos}useProgram(ui.prog);applyLook();render();toast('Backup restored');return}
@@ -1110,6 +1122,8 @@ async function exportBackup(){
   catch(e){if(e&&e.name==='AbortError')return}
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1500);markBackup();
 }
+function readPasted(){const t=($('#pasteBox')||{}).value||'';if(!t.trim()){toast('Paste your data into the box first');return}
+  try{const d=JSON.parse(t.trim());if(!d||typeof d.sessions!=='object')throw 0;pendingImport=d;render();window.scrollTo({top:document.body.scrollHeight})}catch(e){toast('That text isn’t a Lift Log backup')}}
 function markBackup(){LS.set('lastBackup',Date.now());render();toast('Backup saved')}
 document.addEventListener('change',e=>{if(e.target.id!=='importFile')return;const f=e.target.files&&e.target.files[0];if(!f)return;
   const rd=new FileReader();rd.onload=()=>{try{const d=JSON.parse(rd.result);if(!d||typeof d.sessions!=='object')throw 0;pendingImport=d;render()}catch(err){toast('That file isn’t a Lift Log backup')}};rd.readAsText(f);e.target.value=''});
